@@ -151,6 +151,9 @@ def groups_from(cfg):
             for gid, members in node['order'].items():
                 for m in members if isinstance(members, list) else []:
                     out[str(m).split(':', 1)[-1]] = names.get(gid, '')
+            # Newer Claude versions file chats here; 'order' then only lists some of them.
+            for m, gid in (node.get('assignments') or {}).items():
+                out[str(m).split(':', 1)[-1]] = names.get(gid, '')
             return
         for v in node.values():
             walk(v)
@@ -213,6 +216,16 @@ class Chats:
                 pass
         return result
 
+    def group_of(self, sid, parents):
+        """A chat's own group, else that of the chat that started it (the sidebar nests it there)."""
+        tried = set()
+        while sid and sid not in tried:
+            if self.groups.get(sid):
+                return self.groups[sid]
+            tried.add(sid)
+            sid = parents.get(sid)
+        return ''
+
     def load(self):
         if '--demo' in sys.argv:
             now = time.time() * 1000
@@ -255,6 +268,7 @@ class Chats:
         except OSError:
             pass
         chats = []
+        parents = {e[1]: e[8] for _, e in seen.values() if e}
         for _, e in seen.values():
             if e:
                 st = status(e, now)
@@ -262,7 +276,7 @@ class Chats:
                 # chat as working meanwhile, so check every chat (cached: re-read only on change).
                 if st != 'input' and self.asking(e[7], markers.get(e[7])):
                     st = 'input'
-                chats.append((e[0], e[1], e[2], self.groups.get(e[1], ''), st))
+                chats.append((e[0], e[1], e[2], self.group_of(e[1], parents), st))
         chats.sort(reverse=True)
         return chats
 
@@ -293,7 +307,8 @@ def _parse(path):
         category in ('blocked', 'need_input', 'failed')
     needs = needs and summary.get('summarizes_uuid', d.get('lastAssistantUuid')) == d.get('lastAssistantUuid')
     return (activity, d['sessionId'], d['title'],
-            d.get('lastTurnEdgeAt') or 0, d.get('latestUserFrameAt') or 0, focused, needs, d.get('cliSessionId'))
+            d.get('lastTurnEdgeAt') or 0, d.get('latestUserFrameAt') or 0, focused, needs, d.get('cliSessionId'),
+            (d.get('spawnedFrom') or {}).get('sessionId'))
 
 
 ASK_TOOLS = ('AskUserQuestion', 'ExitPlanMode')   # tools that always wait for your answer
@@ -334,7 +349,7 @@ def status(entry, now):
 
     A turn is in progress while the last turn edge is the start of your latest message (the edge
     moves past it when the turn ends). Matches the app's own running flag."""
-    activity, _, _, edge, user_frame, focused, needs, _ = entry
+    activity, _, _, edge, user_frame, focused, needs, _, _ = entry
     if user_frame and edge - user_frame < 2000 and now - activity < STALE_MS:
         return 'running'
     if needs and user_frame <= edge:
